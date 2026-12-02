@@ -4350,7 +4350,7 @@ function BodyTab({ data, setData, hunit }) {
 
     <div className="card">
       <div className="h" style={{fontSize:17, color:T.tealDk, marginBottom:8}}>Monthly average</div>
-      <table><thead><tr><th>Month</th><th>Avg wt ({uLabel(units)})</th><th>vs prev</th><th>Creatine</th></tr></thead>
+      <div style={{overflowX:"auto",maxWidth:"100%"}}><table><thead><tr><th>Month</th><th>Avg wt ({uLabel(units)})</th><th>vs prev</th><th>Creatine</th></tr></thead>
         <tbody>{(() => {
           // pair each month with the previous month that actually has an average
           const withPrev = months.map((m, i) => {
@@ -4367,12 +4367,12 @@ function BodyTab({ data, setData, hunit }) {
           ));
         })()}
         {!months.length && <tr><td colSpan={4} style={{color:T.sub}}>No weigh-ins yet.</td></tr>}
-        </tbody></table>
+        </tbody></table></div>
     </div>
 
     <div className="card">
       <div className="h" style={{fontSize:17, color:T.tealDk, marginBottom:8}}>All weigh-ins</div>
-      <table><thead><tr><th>Date</th><th>Weight ({uLabel(units)})</th><th>Creatine</th><th></th></tr></thead>
+      <div style={{overflowX:"auto",maxWidth:"100%"}}><table><thead><tr><th>Date</th><th>Weight ({uLabel(units)})</th><th>Creatine</th><th></th></tr></thead>
         <tbody>{[...rows].reverse().map(r=>{
           const hasNote = !!(r.note && r.note.trim());
           const open = noteOpen === r.date;
@@ -4416,7 +4416,7 @@ function BodyTab({ data, setData, hunit }) {
               </div>
             </td></tr>
           )}
-        </Fragment>);})}</tbody></table>
+        </Fragment>);})}</tbody></table></div>
     </div>
   </>);
 }
