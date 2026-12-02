@@ -1913,6 +1913,16 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
 
   // drop sets: same set, weight lowered mid-set and kept going — extra {weight, reps} rows
   const [drops, setDrops] = useState([]);
+  const draftUnits = useRef(units);
+  useEffect(()=>{
+    const previous=draftUnits.current;
+    if(previous===units)return;
+    draftUnits.current=units;
+    const convert=value=>value==null||String(value).trim()===""?value:String(dispW(toLb(Number(value),previous),units));
+    setWeight(convert);
+    setDrops(rows=>rows.map(row=>({...row,weight:convert(row.weight)})));
+    setEdit(row=>row&&!row.muscleOnly?{...row,weight:convert(row.weight)}:row);
+  },[units]);
   const setValid = !!exName && validWorkoutSet({weight,reps,seconds:holdSeconds,set:setNum,timed:isTimed,bodyweight:isBW,drops});
   const addSet = () => {
     if (!setValid) return;
