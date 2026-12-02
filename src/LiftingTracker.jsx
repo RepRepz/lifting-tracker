@@ -5,6 +5,7 @@ import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from 
 import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { LegalModal } from "./Legal.jsx";
+import { activeGymId, matchesGym, gymLabel, ORIGINAL_GYM_LABEL } from "./lib/gymProfiles.js";
 
 import { T, tipStyle, applyTheme, DEFAULT_THEME, ACCENTS, PALETTES } from "./theme.js";
 import LoadingScreen from "./LoadingScreen.jsx";
@@ -1504,7 +1505,7 @@ export default function LiftingTracker({ user }) {
         <div className="tabview" key={tab}>
           {tab==="dash" && liftingOn && <Dashboard data={data} exMap={exMap} setData={setData} user={user} isPro={isPro} coachEnabled={coachEnabled} stepsEnabled={stepsEnabled} nutritionOn={nutritionOn} multiGymOn={multiGymOn} openSettings={()=>setShowSettings(true)} setTab={setTab} historyGraphRequest={historyGraphRequest} onHistoryGraphHandled={()=>setHistoryGraphRequest(null)} />}
           {tab==="log" && liftingOn && <LogTab data={data} exMap={exMap} setData={setData} routinesOn={routinesOn} multiGymOn={multiGymOn} onViewHistory={openHistoryGraph} />}
-          {tab==="records" && liftingOn && <RecordsTab data={data} exMap={exMap} setData={setData} />}
+          {tab==="records" && liftingOn && <RecordsTab data={data} exMap={exMap} setData={setData} multiGymOn={multiGymOn} />}
           {tab==="journal" && <JournalTab data={data} setData={setData} />}
           {tab==="friends" && <FriendsTab user={user} data={data} setData={setData} exMap={exMap} nutritionOn={nutritionOn} streaksOn={streaksOn} isPro={isPro} openPro={()=>setShowSettings(true)} />}
           {tab==="body" && liftingOn && <BodyTab data={data} setData={setData} hunit={hunit} />}
@@ -1698,22 +1699,22 @@ function RoutinesPanel({ data, setData, onPick }) {
 /* ================= LOG ================= */
 /* Tiny gym select with an inline "add a new gym" affordance — no separate settings
    page needed. Used wherever a machine/cable exercise needs a gym tag. */
-function GymPicker({ gyms, value, onChange, onCreate }) {
+function GymPicker({ gyms, value, onChange, onCreate, label="Gym" }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const commit = () => { const n = name.trim(); if (n) onCreate(n); setAdding(false); setName(""); };
   if (adding) return (
     <div style={{ display:"flex", gap:6 }}>
-      <input autoFocus value={name} onChange={e=>setName(e.target.value)} placeholder="Gym name (e.g. Gym B)"
-        onKeyDown={e=>{ if (e.key==="Enter") commit(); else if (e.key==="Escape") { setAdding(false); setName(""); } }}
-        style={{ flex:1 }} />
-      <button type="button" onClick={commit} style={{ background:T.green, color:"#000", fontWeight:700, padding:"0 16px", flexShrink:0 }}>Add</button>
-      <button type="button" onClick={()=>{ setAdding(false); setName(""); }} style={{ background:T.input, color:T.sub, padding:"0 12px", flexShrink:0 }}>✕</button>
+      <input autoFocus aria-label="New gym name" maxLength={60} value={name} onChange={e=>setName(e.target.value)} placeholder="Gym name (e.g. Gym B)"
+        onKeyDown={e=>{ if (e.key==="Enter") {e.preventDefault();commit();} else if (e.key==="Escape") { setAdding(false); setName(""); } }}
+        style={{ flex:1, minWidth:0 }} />
+      <button type="button" disabled={!name.trim()} onClick={commit} style={{ background:T.green, color:"#000", fontWeight:700, padding:"0 16px", flexShrink:0 }}>Add</button>
+      <button type="button" aria-label="Cancel adding gym" onClick={()=>{ setAdding(false); setName(""); }} style={{ background:T.input, color:T.sub, padding:"0 12px", flexShrink:0 }}>✕</button>
     </div>
   );
   return (
-    <select value={value || ""} onChange={e => e.target.value === "__add__" ? setAdding(true) : onChange(e.target.value)}>
-      <option value="">— pick a gym —</option>
+    <select aria-label={label} value={value || ""} onChange={e => e.target.value === "__add__" ? setAdding(true) : onChange(e.target.value)}>
+      <option value="">{ORIGINAL_GYM_LABEL}</option>
       {gyms.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
       <option value="__add__">+ Add a gym…</option>
     </select>
@@ -1730,12 +1731,14 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   const [date, setDate] = useState(gymDay);
   const [exName, setExName] = useState(last?.date === gymDay ? last.exercise : "");
   const [setNum, setSetNum] = useState(1);
+  const gymId = activeGymId(data);
+  const setGymId = (id) => setData(d=>({...d,profile:{...(d.profile||{}),activeGymId:id}}));
   // set # follows what's actually in the log for this exercise+date, so it resets on a new
   // day/exercise and heals itself when a set is deleted (no more phantom "set 4 of 3")
   useEffect(() => {
-    const n = data.log.filter(e => e.date === date && e.exercise === exName).length;
+    const n = data.log.filter(e => e.date === date && e.exercise === exName && matchesGym(e,multiGymOn,gymId)).length;
     setSetNum(n + 1);
-  }, [data.log, date, exName]);
+  }, [data.log, date, exName, multiGymOn, gymId]);
   const [weight, setWeight] = useState("");
   const [reps, setReps] = useState("");
   const [holdSeconds, setHoldSeconds] = useState("");
@@ -1847,23 +1850,27 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
     else {setHoldElapsed(0);setHoldStartedAt(Date.now());}
   };
   const selectedHasVisual = hasExerciseVisual(exMap[exName]);
-  // Machine/cable exercises only, and only once multi-gym tracking is on — the load a
-  // pin-loaded machine gives at "20kg" isn't standardized like a barbell's, so once tagged,
-  // "last time"/PRs/the sparkline all compare within the SAME gym instead of across gyms.
+  // Optional location profiles: all detailed sets compare within the selected gym.
   const gyms = data.gyms || [];
-  const isMachine = multiGymOn && machineOf(exMap[exName]);
+  const isMachine = multiGymOn;
   const gymPickerHidden = !!data.profile?.hideGymPicker;
-  const [gymId, setGymId] = useState("");
   const addGym = (name) => {
+    const existing = gyms.find(g=>g.name.trim().toLowerCase()===name.trim().toLowerCase());
+    if(existing){setGymId(existing.id);return;}
     const g = { id: Math.random().toString(36).slice(2), name };
-    setData(d => ({ ...d, gyms: [...(d.gyms || []), g] }));
-    setGymId(g.id);
+    setData(d => ({ ...d, gyms: [...(d.gyms || []), g], profile:{...(d.profile||{}),activeGymId:g.id} }));
   };
-  const sameGym = (e) => !isMachine || !gymId || e.gym === gymId;
+  const sameGym = (e) => matchesGym(e,multiGymOn,gymId);
+  // A gym change must not carry another location's weight, reps or plate setup.
+  useEffect(()=>{
+    const previous=[...sorted].reverse().find(e=>e.exercise===exName&&!e.quick&&e.date<=date&&matchesGym(e,multiGymOn,gymId)&&e.weight!=null);
+    setWeight(previous?String(dispW(previous.weight,units)):"");
+    setReps("");setHoldSeconds("");setHoldStartedAt(0);setHoldElapsed(0);setJustSaved(null);setDrops([]);setBuilt([]);
+  },[gymId,multiGymOn]);
 
   const lastTime = useMemo(() => {
     if (!exName) return null;
-    const prior = sorted.filter(e => e.exercise===exName && e.date < date && !e.quick && sameGym(e));
+    const prior = sorted.filter(e => e.exercise===exName && e.date < date && !e.quick && e.effort!=="Warm-up" && sameGym(e));
     if (!prior.length) return { first:true };
     if(isTimed){const best=Math.max(...prior.map(e=>Number(e.seconds)||0));return best?{text:`${fmtHold(best)} hold`,date:prior.filter(e=>(Number(e.seconds)||0)===best).slice(-1)[0].date,bestVal:best,timed:true}:{first:true};}
     const byReps=tracksProgressByReps(exMap[exName],prior);
@@ -1902,7 +1909,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   }, [exName, date, sorted, exMap, isTimed, isMachine, gymId]);
 
   const checkPR = (entry) => {
-    const prior = data.log.filter(e => e.exercise===entry.exercise && e.date < entry.date && !e.quick && sameGym(e));
+    const prior = data.log.filter(e => e.exercise===entry.exercise && e.date < entry.date && !e.quick && e.effort!=="Warm-up" && sameGym(e));
     if (!prior.length) return false;
     if(timedOf(exMap[entry.exercise])) return Number(entry.seconds)>Math.max(...prior.map(p=>Number(p.seconds)||0));
     if (tracksProgressByReps(exMap[entry.exercise],prior)) return Number(entry.weight)>0 ? false : entry.reps > Math.max(...prior.map(p=>p.reps));
@@ -1969,26 +1976,16 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   const lastWeightFor = (name) => {
     let best = null;
     for (const e of data.log) {
-      if (e.exercise === name && e.weight != null &&
+      if (e.exercise === name && e.weight != null && e.date<=date && matchesGym(e,multiGymOn,gymId) &&
           (!best || e.date > best.date || (e.date === best.date && (e.id||0) > (best.id||0)))) best = e;
     }
     return best ? best.weight : null;
   };
-  // most recent gym you logged this exercise at — so you're not re-picking it every set
-  const lastGymFor = (name) => {
-    let best = null;
-    for (const e of data.log) {
-      if (e.exercise === name && e.gym &&
-          (!best || e.date > best.date || (e.date === best.date && (e.id||0) > (best.id||0)))) best = e;
-    }
-    return best ? best.gym : "";
-  };
   const startNewExercise = (name) => {
     const w = lastWeightFor(name);
-    const already = data.log.filter(e => e.exercise === name && e.date === date).length;
+    const already = data.log.filter(e => e.exercise === name && e.date === date && sameGym(e)).length;
     setExName(name); setSetNum(already + 1);
     setWeight(w != null ? String(dispW(w, units)) : ""); // pre-fill the last weight used for this exercise
-    setGymId(lastGymFor(name));
     setReps(""); setHoldSeconds("");setHoldStartedAt(0);setHoldElapsed(0);setJustSaved(null); setDrops([]); setBuilt([]);
   };
   const pickFromHistory = (entry) => {
@@ -2008,7 +2005,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   // routine tapped: load the exercise into the form, prefill target reps, jump to the gym day
   const pickFromRoutine = (exercise, reps) => {
     startNewExercise(exercise);
-    const already = data.log.filter(e => e.exercise === exercise && e.date === gymDay && e.effort !== "Warm-up").length;
+    const already = data.log.filter(e => e.exercise === exercise && e.date === gymDay && sameGym(e)).length;
     setSetNum(already + 1);
     const n = String(reps || "").match(/\d+/);
     if (n) setReps(n[0]);
@@ -2040,7 +2037,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   const [edit, setEdit] = useState(null); // copy of the set being edited
   const editIsBW = edit ? exMap[edit.exercise]?.type === "Bodyweight" : false;
   const editIsTimed = edit ? timedOf(exMap[edit.exercise]) : false;
-  const editIsMachine = edit ? (multiGymOn && machineOf(exMap[edit.exercise])) : false;
+  const editIsMachine = edit ? multiGymOn : false;
   const editValid = edit && (edit.muscleOnly
     ? MUSCLES.includes(edit.muscle) && (parseInt(edit.sets) || 0) > 0
     : edit.exercise && (editIsTimed ? Number(edit.seconds)>0 : edit.reps !== "" && (editIsBW || edit.weight !== "")));
@@ -2060,6 +2057,16 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   };
 
   return (<>
+    {multiGymOn && <div className="card" style={{borderColor:T.green}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,justifyContent:"space-between",marginBottom:8}}>
+        <div className="h" style={{fontSize:16,color:T.tealDk}}>🏢 Training gym</div>
+        <button type="button" onClick={()=>setData(d=>({...d,profile:{...(d.profile||{}),hideGymPicker:!gymPickerHidden}}))} style={{background:T.input,color:T.sub,border:`1px solid ${T.line}`,padding:"6px 10px"}}>{gymPickerHidden?"Change gym":"Collapse"}</button>
+      </div>
+      {gymPickerHidden ? <div style={{fontWeight:750,color:T.ink}}>{gymLabel(gyms,gymId)}</div> : <GymPicker gyms={gyms} value={gymId} onChange={setGymId} onCreate={addGym} label="Training gym" />}
+      <div style={{fontSize:12,color:T.sub,lineHeight:1.5,marginTop:8}}>Choose once for this visit. Exercise sets, previous weights and graphs stay separate by gym. Switching never moves old sets.</div>
+      {!gymId&&!gymPickerHidden&&<div style={{fontSize:11.5,color:T.sub,marginTop:5}}>Your existing unassigned history is here. Add a gym to start a separate history.</div>}
+      {gymId&&!data.log.some(e=>e.gym===gymId)&&<button type="button" onClick={()=>setData(d=>({...d,gyms:(d.gyms||[]).filter(g=>g.id!==gymId),profile:{...(d.profile||{}),activeGymId:""}}))} style={{marginTop:8,padding:"5px 0",fontSize:11.5,background:"none",color:T.sub}}>Remove unused gym</button>}
+    </div>}
     {routinesOn && <RoutinesPanel data={data} setData={setData} onPick={pickFromRoutine} />}
     <QuickWorkoutLogger defaultDate={gymDay} exercises={data.exercises} onSave={addQuickWorkout} onAddExercise={addQuickSets}
       minimized={!!data.profile?.minimizedSections?.quickWorkout}
@@ -2134,18 +2141,6 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
         </div>
       )}
 
-      {isMachine && !gymPickerHidden && (
-        <div style={{ marginBottom:10 }}>
-          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4}}><span style={lbl}>🏢 Gym <span style={{fontWeight:400, color:T.sub}}>(optional)</span></span><button type="button" onClick={()=>{setGymId("");setData(d=>({...d,profile:{...(d.profile||{}),hideGymPicker:true}}));}} style={{marginLeft:"auto",padding:"3px 8px",background:"none",color:T.sub,fontSize:10.5,border:`1px solid ${T.line}`}}>Hide picker</button></div>
-          <label style={lbl}>
-            <GymPicker gyms={gyms} value={gymId} onChange={setGymId} onCreate={addGym} />
-          </label>
-          {!gymId && <div style={{fontSize:11.5, color:AMBER, marginTop:4, lineHeight:1.45}}>
-            Choose a gym only if you use this machine at different locations.
-            <span style={{display:"block", color:T.sub, marginTop:2}}>Turn this off in <b style={{color:T.ink}}>Settings → Features</b>.</span>
-          </div>}
-        </div>
-      )}
       <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:10}}>
         <label style={lbl}>{(isBW||isTimed) ? `+ Added weight (optional, ${uLabel(units)})` : `Weight (${uLabel(units)})`}
           <input type="number" inputMode="decimal" value={weight} onChange={e=>setWeight(e.target.value)} placeholder={isBW ? "e.g. belt/vest" : ""} /></label>
@@ -2250,6 +2245,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
         <div style={{marginTop:12, textAlign:"center", fontSize:14}}>
           Saved: {justSaved.exercise} — set {justSaved.set}{justSaved.seconds?`, ${fmtHold(justSaved.seconds)}${justSaved.weight!=null?` at +${dispW(justSaved.weight,units)} ${uLabel(units)}`:""}`:justSaved.weight!=null?`, ${dispW(justSaved.weight,units)}×${justSaved.reps}`:`, ${justSaved.reps} reps`}
           {justSaved.drops?.length ? ` + ${justSaved.drops.length} drop${justSaved.drops.length===1?"":"s"}` : ""}
+          {multiGymOn&&<div style={{fontSize:12,color:T.sub,marginTop:4}}>🏢 {gymLabel(gyms,justSaved.gym)}</div>}
           {justSaved.pr && <span className="chip" style={{background:T.mint, color:T.green, marginLeft:8}}>🎉 New PR!</span>}
           <div style={{marginTop:8}}>
             <button onClick={sameAgain} style={{ background:T.input, border:`1px solid ${T.line}`, color:T.ink, padding:"8px 16px", fontSize:13.5, fontWeight:700 }}>
@@ -2315,7 +2311,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
               role={muscleQuick?undefined:"button"} tabIndex={muscleQuick?undefined:0}
               title={muscleQuick?undefined:"Load exercise and latest weight"}
               style={{...(isToday ? {background:"rgba(var(--accent-rgb),.05)"} : {}),cursor:muscleQuick?"default":"pointer"}}>
-              <td>{isToday ? <span style={{color:"#00A804", fontWeight:800}}>Today</span> : fmtDate(e.date)}</td><td>{muscleQuick ? <span><b style={{color:T.green}}>⚡ {e.muscle}</b><span style={{display:"block", fontSize:10, color:T.sub}}>muscle-only</span></span> : e.exercise}</td><td style={{textAlign:"center"}}>{muscleQuick ? `${setCountOf(e)} total` : e.set}</td>
+              <td>{isToday ? <span style={{color:"#00A804", fontWeight:800}}>Today</span> : fmtDate(e.date)}</td><td>{muscleQuick ? <span><b style={{color:T.green}}>⚡ {e.muscle}</b><span style={{display:"block", fontSize:10, color:T.sub}}>muscle-only</span></span> : e.exercise}{multiGymOn&&!e.quick&&<span style={{display:"block",fontSize:11,color:T.sub,marginTop:3}}>🏢 {gymLabel(gyms,e.gym)}</span>}</td><td style={{textAlign:"center"}}>{muscleQuick ? `${setCountOf(e)} total` : e.set}</td>
               <td style={{textAlign:"center"}}>{e.quick ? "—" : e.weight==null ? "BW" : dispW(e.weight, units)}{e.drops?.length ? <span style={{color:T.sub}}>{" ↘ "}{e.drops.map(dr=>dispW(dr.weight, units)).join(" ↘ ")}</span> : null}</td>
               <td style={{textAlign:"center"}}>{e.quick ? <span title="Quick workout — no weight or reps tracked" style={{color:T.sub}}>{muscleQuick ? "quick" : "🧮 quick"}</span> : e.seconds?<b style={{color:T.green}}>{fmtHold(e.seconds)}</b>:<>{e.reps}{e.drops?.length ? <span style={{color:T.sub}}>{" / "}{e.drops.map(dr=>dr.reps).join(" / ")}</span> : null}</>}</td>
               <td style={{color:T.sub}}>{e.effort||""}</td>
@@ -3422,29 +3418,17 @@ function Dashboard({ data, exMap, setData, own = true, user, sharedSteps = null,
 
   const chartOpts = useMemo(() => [...logged].sort((a, b) => a.localeCompare(b)), [logged]);
 
-  // ---- gym tagging (machine/cable exercises only, once multi-gym is on in Settings) ----
+  // Optional gym-specific charts; totals and chart metrics use the same scope.
   const gyms = data.gyms || [];
-  const [gymFilter, setGymFilter] = useState({}); // exName -> "ALL" | gymId; unset = default (most-used gym)
-  // which gym you've logged this exercise at most — the sane default view per chart, so
-  // day-to-day it reads clean; "All gyms" is one tap away to see the full picture.
-  const mostUsedGym = (exName) => {
-    const counts = {};
-    for (const e of data.log) if (e.exercise === exName && e.gym) counts[e.gym] = (counts[e.gym] || 0) + 1;
-    const ids = Object.keys(counts);
-    return ids.length ? ids.sort((a, b) => counts[b] - counts[a])[0] : "";
-  };
-  const gymsUsedFor = (exName) => {
-    const ids = new Set(data.log.filter(e => e.exercise === exName && e.gym).map(e => e.gym));
-    return gyms.filter(g => ids.has(g.id));
-  };
+  const [gymFilter, setGymFilter] = useState({}); // unset follows the selected training gym
 
   const seriesFor = (exName) => {
     const ex = exMap[exName]; if (!ex) return [];
-    const isMachineEx = multiGymOn && machineOf(ex);
-    const effGym = isMachineEx ? (gymFilter[exName] ?? mostUsedGym(exName)) : "";
+    const isMachineEx = multiGymOn;
+    const effGym = gymFilter[exName] ?? activeGymId(data);
     const showingAll = isMachineEx && effGym === "ALL";
     let entries = data.log.filter(e => e.exercise===exName && !(e.effort==="Warm-up") && !e.quick);
-    if (isMachineEx && effGym && !showingAll) entries = entries.filter(e => e.gym === effGym);
+    entries = entries.filter(e => matchesGym(e,multiGymOn,effGym));
     if (!entries.length) return [];
     const timed = timedOf(ex);
     const hasUnloaded = !timed && ex.type!=="Bodyweight" && entries.some(e=>Number(e.weight)<=0);
@@ -3603,7 +3587,8 @@ function Dashboard({ data, exMap, setData, own = true, user, sharedSteps = null,
       const pinned = isPinned(i);
       const isBW = exMap[p]?.type==="Bodyweight";
       const isTimed = timedOf(exMap[p]);
-      const metricEntries = data.log.filter(e=>e.exercise===p&&e.effort!=="Warm-up"&&!e.quick);
+      const effGym = gymFilter[p] ?? activeGymId(data);
+      const metricEntries = data.log.filter(e=>e.exercise===p&&e.effort!=="Warm-up"&&!e.quick&&matchesGym(e,multiGymOn,effGym));
       const unloadedEntries=metricEntries.filter(e=>Number(e.weight)<=0);
       const loadedEntries=metricEntries.filter(e=>Number(e.weight)>0);
       const mixedLoad=!isTimed&&exMap[p]?.type!=="Bodyweight"&&unloadedEntries.length>0&&loadedEntries.length>0;
@@ -3621,16 +3606,14 @@ function Dashboard({ data, exMap, setData, own = true, user, sharedSteps = null,
         </div>;
       }
       /* latest session totals for this exercise (working sets only) */
-      const sess = data.log.filter(e => e.exercise===p && e.effort!=="Warm-up" && !e.quick);
+      const sess = metricEntries;
       const visibleSess=mixedLoad?sess.filter(e=>activeMixedMode==="reps"?Number(e.weight)<=0:Number(e.weight)>0):sess;
       const lastDate = visibleSess.length ? visibleSess.reduce((a,b)=>a.date>b.date?a:b).date : null;
       const daySets = lastDate ? visibleSess.filter(e=>e.date===lastDate) : [];
       const dayReps = daySets.reduce((s,e)=>s+(Number(e.reps)||0), 0);
       const daySeconds = daySets.reduce((s,e)=>s+(Number(e.seconds)||0),0);
       const bestMode = repTracked && bwMode[p]==="best";
-      const isMachineEx = multiGymOn && machineOf(exMap[p]);
-      const exGyms = isMachineEx ? gymsUsedFor(p) : [];
-      const effGym = isMachineEx ? (gymFilter[p] ?? mostUsedGym(p)) : "";
+      const exGyms = multiGymOn ? gyms : [];
       return (
       <div id={`progress-chart-${i}`} className="card" key={p}>
         <div style={{display:"flex", gap:8, alignItems:"center", marginBottom: repTracked?8:6}}>
@@ -3647,12 +3630,13 @@ function Dashboard({ data, exMap, setData, own = true, user, sharedSteps = null,
           )}
           {own && <button onClick={()=>minimizeChart(p,true)} title={`Minimize ${p} graph`} aria-label={`Minimize ${p} graph`} style={minimizeBtn}>➖</button>}
         </div>
-        {exGyms.length > 0 && (
+        {multiGymOn && (
           <div style={{display:"flex", gap:6, flexWrap:"wrap", marginBottom:8}}>
+            <button onClick={()=>setGymFilter(f=>({...f,[p]:""}))} aria-pressed={effGym===""} style={{padding:"4px 10px",borderRadius:99,fontSize:11.5,fontWeight:700,background:effGym===""?T.mint:T.input,border:`1px solid ${effGym===""?T.green:T.line}`,color:effGym===""?T.ink:T.sub}}>{ORIGINAL_GYM_LABEL}</button>
             {exGyms.map(g => {
               const on = effGym === g.id;
               return (
-                <button key={g.id} onClick={()=>setGymFilter(f=>({...f, [p]:g.id}))} style={{
+                <button key={g.id} aria-pressed={on} onClick={()=>setGymFilter(f=>({...f, [p]:g.id}))} style={{
                   display:"inline-flex", alignItems:"center", gap:5, padding:"4px 10px", borderRadius:99,
                   fontSize:11.5, fontWeight:700, background: on ? "rgba(var(--accent-rgb),.14)" : T.input,
                   border:`1px solid ${on ? "var(--accent)" : T.line}`, color: on ? T.ink : T.sub,
@@ -3710,7 +3694,7 @@ function Dashboard({ data, exMap, setData, own = true, user, sharedSteps = null,
         </div>
         {pts.length
           ? <Suspense fallback={<ChartFallback h={210} />}><TrendChart pts={pts} dots={range==="1D"} unit={isTimed?(loadTimeMode?` ${uLabel(units)}·s`:" sec"):repTracked ? " reps" : " "+uLabel(units)} /></Suspense>
-          : <div style={{color:T.sub, fontSize:14, padding:"28px 0", textAlign:"center"}}>No sessions logged for this lift yet.</div>}
+          : <div style={{color:T.sub, fontSize:14, padding:"28px 0", textAlign:"center"}}>{multiGymOn&&effGym!=="ALL"?`No sessions for ${gymLabel(gyms,effGym)} yet. Other gym histories are unchanged.`:"No sessions logged for this lift yet."}</div>}
       </div>
       );
     })}
@@ -3911,7 +3895,7 @@ const kpiL = { fontSize:11.5, color:T.sub };
 
 
 /* ================= RECORDS ================= */
-function RecordsTab({ data, exMap, setData }) {
+function RecordsTab({ data, exMap, setData, multiGymOn=false }) {
   const setNote = (name, text) => setData?.(d => {
     const notes = { ...(d.prNotes || {}) };
     if (text.trim()) notes[name] = text; else delete notes[name];
@@ -3922,7 +3906,7 @@ function RecordsTab({ data, exMap, setData }) {
   const minimized = canMinimize && !!data.profile?.minimizedSections?.personalRecords;
   const setMinimizedSaved = (value) => setData?.(d=>({ ...d, profile:{ ...(d.profile||{}), minimizedSections:{ ...(d.profile?.minimizedSections||{}), personalRecords:value } } }));
   const rows = useMemo(() => data.exercises.map(ex => {
-    const entries = data.log.filter(e => e.exercise===ex.name && !e.quick && (e.reps||0)>0);
+    const entries = data.log.filter(e => e.exercise===ex.name && !e.quick && (e.reps||0)>0 && matchesGym(e,multiGymOn,activeGymId(data)));
     if (!entries.length) return { ...ex, empty:true };
     const isBW = ex.type==="Bodyweight";
     const mostReps = Math.max(...entries.map(e=>e.reps));
@@ -3941,7 +3925,7 @@ function RecordsTab({ data, exMap, setData }) {
     const vol = Math.max(...entries.map(e=>(e.weight||0)*e.reps));
     return { ...ex, isBW:false, heaviest:`${dispW(maxW,units)} × ${repsAtMax}`, best:`${dispW(bestEntry.weight,units)} × ${bestEntry.reps}`,
       est: dispW(e1rm(bestEntry.weight, bestEntry.reps), units), mostReps, vol: Math.round(dispW(vol,units)), lastDone, spark, sessions };
-  }), [data, units]);
+  }), [data, units, multiGymOn]);
   const logged = rows.filter(r=>!r.empty);
 
   const [filter, setFilter] = useState("All");
@@ -3973,6 +3957,7 @@ function RecordsTab({ data, exMap, setData }) {
         {canMinimize && <button onClick={()=>setMinimizedSaved(true)} title="Minimize personal records" aria-label="Minimize personal records" style={minimizeBtn}>➖</button>}
       </div>
       <div style={{fontSize:12.5, color:T.sub, marginBottom:12}}>Best-ever numbers per lift, in {uLabel(units)} — freshest first. Tap a lift for the full breakdown.</div>
+      {multiGymOn&&<div style={{fontSize:12,color:T.green,marginBottom:10}}>🏢 {gymLabel(data.gyms,activeGymId(data))} · change your training gym in Log</div>}
       <input value={recQ} onChange={e=>setRecQ(e.target.value)} placeholder="🔍 Search lifts…"
         autoCapitalize="none" autoCorrect="off" spellCheck={false} style={{marginBottom:8}} />
       {/* muscle filter chips (scroll sideways if they overflow) */}
@@ -5928,10 +5913,10 @@ function SettingsModal({ user, username, data, setData, startTab, setStartTab, t
         <SettingsSection icon="🧩" title="Features" desc="Optional parts of the app — on or off">
           <FeatureToggle label="Workout routines" on={routinesOn} setOn={setRoutinesOn}
             desc="Adds a Routines section to the Log tab: build templates like “Push Day,” then tap Start to log them exercise-by-exercise. Off by default. Turning it off just hides it — your saved routines stay." />
-          <FeatureToggle label="Compare machines by gym" on={multiGymOn} setOn={setMultiGymOn}
-            desc="Optional. Turn this on if you use machines at different gyms. The app will compare each machine only with sets from the same gym. Leave it off otherwise." />
+          <FeatureToggle label="Separate gym profiles" on={multiGymOn} setOn={setMultiGymOn}
+            desc="Train at different gyms? Choose your training gym once in Log. Exercise weights, last-time comparisons and graphs stay separate for each location. Off by default; turning it off hides all gym controls without deleting history." />
           {multiGymOn && <FeatureToggle label="Show gym picker while logging" on={!data.profile?.hideGymPicker} setOn={on=>setData(d=>({...d,profile:{...(d.profile||{}),hideGymPicker:!on}}))}
-            desc="Hide the optional gym field from the Log tab without deleting your saved gyms or past gym comparisons." />}
+            desc="Collapse the selector to a small current-gym summary. You can always tap Change gym in Log." />}
         </SettingsSection>
 
         <SettingsSection icon="🎨" title="Themes" desc={isPro ? "Recolor the app your way" : "Accent colors + palettes · Pro"} defaultOpen={false}>
