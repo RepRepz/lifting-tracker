@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { DndContext, MouseSensor, TouchSensor, useSensor, useSensors, useDraggable, useDroppable } from "@dnd-kit/core";
 import { T } from "./theme.js";
+import { positiveNumber, validNutrition } from "./lib/inputValidation.js";
+import scannerWasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
 
 /* ---------- helpers ---------- */
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
@@ -316,19 +318,12 @@ function AddFoodModal({ meal, date, data, setData, onSave, onClose }) {
     setScanErr("");
     let Detector = window.BarcodeDetector;
     if (!Detector) {
-      // iOS Safari (and most others) have no built-in scanner — load the WASM-backed
-      // polyfill on demand. That polyfill (zxing-wasm) fetches its own .wasm binary at
-      // runtime from wherever its JS thinks it's running — which after a production
-      // Vite build is a hashed /assets/ path that never actually contains the .wasm file
-      // (Vite doesn't know to copy it, since it's loaded by a dynamic string, not a
-      // static import). The result: every scan silently failed forever with the camera
-      // just sitting there — confirmed by checking the built dist/ output has no .wasm
-      // file at all. Point it at the jsDelivr copy of the SAME pinned zxing-wasm version
-      // instead, which does exist and serves proper CORS + wasm content-type.
+      // Safari needs the bundled WASM decoder. Vite emits the matching binary as a
+      // same-origin asset, avoiding a version-mismatched runtime CDN download.
       try {
         const mod = await import("barcode-detector/ponyfill");
         mod.setZXingModuleOverrides({
-          locateFile: (path) => `https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.1/dist/reader/${path}`,
+          locateFile: (path) => path.endsWith('.wasm') ? scannerWasmUrl : path,
         });
         Detector = mod.BarcodeDetector;
       }
@@ -379,7 +374,10 @@ function AddFoodModal({ meal, date, data, setData, onSave, onClose }) {
     streamRef.current = null; setScanning(false);
   };
 
+  const pickedValid=!!picked&&positiveNumber(picked.per100?grams:servings);
+  const manualValid=validNutrition(manual);
   const confirmPicked = () => {
+    if(!pickedValid)return;
     if (picked.per100) {
       const m = scale(picked.per100, grams);
       onSave({ id: uid(), date, meal, name: picked.name, grams: num(grams), barcode: picked.barcode || "", ...m });
@@ -392,7 +390,7 @@ function AddFoodModal({ meal, date, data, setData, onSave, onClose }) {
     }
   };
   const confirmManual = () => {
-    if (!manual.name.trim() || !manual.kcal) return;
+    if (!manualValid) return;
     const entry = { id: uid(), date, meal, name: manual.name.trim(), grams: null,
       kcal: num(manual.kcal), protein: num(manual.protein), carb: num(manual.carb), fat: num(manual.fat), fiber: 0, sodium: 0 };
     if (manual.saveIt || manual.recurring) {
@@ -520,20 +518,20 @@ function AddFoodModal({ meal, date, data, setData, onSave, onClose }) {
             <div style={{ fontSize: 15, fontWeight: 700, color: T.ink, marginBottom: 8 }}>{picked.name}</div>
             {picked.per100 ? (<>
               <label style={{ fontSize: 12, color: T.sub }}>Amount (grams)</label>
-              <input type="number" inputMode="decimal" value={grams} onChange={e => setGrams(e.target.value)} style={{ marginBottom: 10 }} />
+              <input aria-label="Amount (grams)" type="number" min="0.1" inputMode="decimal" value={grams} onChange={e => setGrams(e.target.value)} style={{ marginBottom: 10 }} />
               <div style={{ fontSize: 13, color: T.sub, marginBottom: 12 }}>
                 {(() => { const m = scale(picked.per100, grams); return `${m.kcal} cal · ${m.protein}g protein · ${m.carb}g carbs · ${m.fat}g fat`; })()}
               </div>
             </>) : (<>
               <label style={{ fontSize: 12, color: T.sub }}>Servings</label>
-              <input type="number" inputMode="decimal" value={servings} onChange={e => setServings(e.target.value)} style={{ marginBottom: 10 }} />
+              <input aria-label="Servings" type="number" min="0.01" inputMode="decimal" value={servings} onChange={e => setServings(e.target.value)} style={{ marginBottom: 10 }} />
               <div style={{ fontSize: 13, color: T.sub, marginBottom: 12 }}>
                 {Math.round(picked.fixed.kcal * num(servings, 1))} cal · {+(picked.fixed.protein * num(servings, 1)).toFixed(1)}g protein · {+(picked.fixed.carb * num(servings, 1)).toFixed(1)}g carbs · {+(picked.fixed.fat * num(servings, 1)).toFixed(1)}g fat
               </div>
             </>)}
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={() => setPicked(null)} style={{ ...btnGhost, flex: 1, padding: "10px 0" }}>Back</button>
-              <button onClick={confirmPicked} style={{ ...btnGreen, flex: 2, padding: "10px 0" }}>Add</button>
+              <button onClick={confirmPicked} disabled={!pickedValid} style={{ ...btnGreen, flex: 2, padding: "10px 0" }}>Add</button>
             </div>
           </div>
         )}
@@ -541,12 +539,9 @@ function AddFoodModal({ meal, date, data, setData, onSave, onClose }) {
         {mode === "manual" && (
           <div>
             <label style={{ fontSize: 12, color: T.sub }}>Food name</label>
-            <input value={manual.name} onChange={e => setManual(m => ({ ...m, name: e.target.value }))} style={{ marginBottom: 8 }} placeholder="e.g. protein shake" />
+            <input aria-label="Food name" value={manual.name} onChange={e => setManual(m => ({ ...m, name: e.target.value }))} style={{ marginBottom: 8 }} placeholder="e.g. protein shake" />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-              <div><label style={{ fontSize: 12, color: T.sub }}>Calories</label><input type="number" inputMode="numeric" value={manual.kcal} onChange={e => setManual(m => ({ ...m, kcal: e.target.value }))} /></div>
-              <div><label style={{ fontSize: 12, color: T.sub }}>Protein (g)</label><input type="number" inputMode="decimal" value={manual.protein} onChange={e => setManual(m => ({ ...m, protein: e.target.value }))} /></div>
-              <div><label style={{ fontSize: 12, color: T.sub }}>Carbs (g)</label><input type="number" inputMode="decimal" value={manual.carb} onChange={e => setManual(m => ({ ...m, carb: e.target.value }))} /></div>
-              <div><label style={{ fontSize: 12, color: T.sub }}>Fat (g)</label><input type="number" inputMode="decimal" value={manual.fat} onChange={e => setManual(m => ({ ...m, fat: e.target.value }))} /></div>
+              {[["kcal","Calories"],["protein","Protein (g)"],["carb","Carbs (g)"],["fat","Fat (g)"]].map(([key,label])=><label key={key} style={{fontSize:12,color:T.sub}}>{label}<input type="number" min="0" inputMode="decimal" value={manual[key]} onChange={e=>setManual(m=>({...m,[key]:e.target.value}))}/></label>)}
             </div>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: T.ink, marginBottom: 6, cursor: "pointer" }}>
               <input type="checkbox" checked={manual.saveIt} onChange={e => setManual(m => ({ ...m, saveIt: e.target.checked }))} style={{ width: 17, height: 17, minHeight: 0, accentColor: T.green }} />
@@ -556,7 +551,7 @@ function AddFoodModal({ meal, date, data, setData, onSave, onClose }) {
               <input type="checkbox" checked={manual.recurring} onChange={e => setManual(m => ({ ...m, recurring: e.target.checked }))} style={{ width: 17, height: 17, minHeight: 0, accentColor: T.green }} />
               🔁 Log this automatically every day ({meal})
             </label>
-            <button onClick={confirmManual} disabled={!manual.name.trim() || !manual.kcal} style={{ ...btnGreen, width: "100%", padding: "11px 0", opacity: (!manual.name.trim() || !manual.kcal) ? .5 : 1 }}>Add</button>
+            <button onClick={confirmManual} disabled={!manualValid} style={{ ...btnGreen, width: "100%", padding: "11px 0", opacity: manualValid ? 1 : .5 }}>Add</button>
           </div>
         )}
       </div>
@@ -571,8 +566,9 @@ function EditFoodModal({ food, onSave, onClose }) {
     kcal: food.kcal, protein: food.protein, carb: food.carb, fat: food.fat,
   });
   const set = (k, v) => setF(s => ({ ...s, [k]: v }));
+  const valid=validNutrition(f);
   const save = () => {
-    if (!f.name.trim()) return;
+    if (!valid) return;
     onSave({ name: f.name.trim(), grams: f.grams === "" ? null : num(f.grams),
       kcal: num(f.kcal), protein: num(f.protein), carb: num(f.carb), fat: num(f.fat) });
   };
@@ -581,18 +577,18 @@ function EditFoodModal({ food, onSave, onClose }) {
       <div className="nt-modal" onClick={e => e.stopPropagation()} style={{ background: T.card, borderRadius: 16, padding: 18, width: "92%", maxWidth: 400 }}>
         <div className="h" style={{ fontSize: 18, color: T.tealDk, marginBottom: 10 }}>✏️ Edit food</div>
         <label style={{ fontSize: 12, color: T.sub }}>Name</label>
-        <input value={f.name} onChange={e => set("name", e.target.value)} style={{ marginBottom: 8 }} />
+        <input aria-label="Name" value={f.name} onChange={e => set("name", e.target.value)} style={{ marginBottom: 8 }} />
         <label style={{ fontSize: 12, color: T.sub }}>Amount (grams, optional)</label>
-        <input type="number" inputMode="decimal" value={f.grams} onChange={e => set("grams", e.target.value)} placeholder="e.g. 200" style={{ marginBottom: 8 }} />
+        <input aria-label="Amount (grams, optional)" type="number" min="0.1" inputMode="decimal" value={f.grams} onChange={e => set("grams", e.target.value)} placeholder="e.g. 200" style={{ marginBottom: 8 }} />
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
           {[["kcal", "Calories"], ["protein", "Protein (g)"], ["carb", "Carbs (g)"], ["fat", "Fat (g)"]].map(([k, l]) => (
             <div key={k}><label style={{ fontSize: 12, color: T.sub }}>{l}</label>
-              <input type="number" inputMode="decimal" value={f[k]} onChange={e => set(k, e.target.value)} /></div>
+              <input aria-label={l} type="number" min="0" inputMode="decimal" value={f[k]} onChange={e => set(k, e.target.value)} /></div>
           ))}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button onClick={onClose} style={{ ...btnGhost, flex: 1, padding: "10px 0" }}>Cancel</button>
-          <button onClick={save} disabled={!f.name.trim()} style={{ ...btnGreen, flex: 1, padding: "10px 0", opacity: f.name.trim() ? 1 : .5 }}>Save</button>
+          <button onClick={save} disabled={!valid} style={{ ...btnGreen, flex: 1, padding: "10px 0", opacity: valid ? 1 : .5 }}>Save</button>
         </div>
       </div>
     </div>
@@ -714,7 +710,8 @@ function GoalsModal({ data, setData, goals, onSave, onClose, firstTime }) {
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           {!firstTime && <button onClick={onClose} style={{ ...btnGhost, flex: 1, padding: "10px 0" }}>Cancel</button>}
-          <button onClick={() => {
+          <button disabled={!validNutrition(g,{goals:true})||(goalW!==""&&!positiveNumber(goalW))} onClick={() => {
+            if(!validNutrition(g,{goals:true})||(goalW!==""&&!positiveNumber(goalW)))return;
             if (goalW && setData) setData(d => ({ ...d, profile: { ...(d.profile || {}), goalWeight: num(goalW), goalStartWeight: d.profile?.goalWeight ? d.profile?.goalStartWeight : latestBW, goalSetDate: d.profile?.goalSetDate || todayStr() } }));
             onSave({ ...g, kcal: num(g.kcal), protein: num(g.protein), carb: num(g.carb), fat: num(g.fat), set: true });
           }} style={{ ...btnGreen, flex: 2, padding: "10px 0" }}>{firstTime ? "Start tracking →" : "Save goals"}</button>
@@ -731,12 +728,13 @@ function RecipeModal({ data, setData, onClose }) {
   const [items, setItems] = useState([]); // {name, kcal, protein, carb, fat}
   const [row, setRow] = useState({ name: "", kcal: "", protein: "", carb: "", fat: "" });
   const addRow = () => {
-    if (!row.name.trim() || !row.kcal) return;
+    if (!validNutrition(row)) return;
     setItems(a => [...a, { name: row.name.trim(), kcal: num(row.kcal), protein: num(row.protein), carb: num(row.carb), fat: num(row.fat) }]);
     setRow({ name: "", kcal: "", protein: "", carb: "", fat: "" });
   };
   const tot = items.reduce((t, i) => ({ kcal: t.kcal + i.kcal, protein: t.protein + i.protein, carb: t.carb + i.carb, fat: t.fat + i.fat }), { kcal: 0, protein: 0, carb: 0, fat: 0 });
   const save = () => {
+    if(!name.trim()||!items.length||!positiveNumber(servings))return;
     const s = Math.max(1, num(servings, 1));
     const perServing = { kcal: Math.round(tot.kcal / s), protein: +(tot.protein / s).toFixed(1), carb: +(tot.carb / s).toFixed(1), fat: +(tot.fat / s).toFixed(1), fiber: 0, sodium: 0 };
     setData(d => ({ ...d, recipes: [...(d.recipes || []), { id: uid(), name: name.trim(), servings: s, items, perServing }] }));
@@ -748,7 +746,7 @@ function RecipeModal({ data, setData, onClose }) {
         <div className="h" style={{ fontSize: 18, color: T.tealDk, marginBottom: 10 }}>🍲 New recipe</div>
         <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8, marginBottom: 10 }}>
           <div><label style={{ fontSize: 12, color: T.sub }}>Recipe name</label><input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Chicken rice bowl" /></div>
-          <div><label style={{ fontSize: 12, color: T.sub }}>Servings it makes</label><input type="number" inputMode="numeric" value={servings} onChange={e => setServings(e.target.value)} /></div>
+          <div><label style={{ fontSize: 12, color: T.sub }}>Servings it makes</label><input aria-label="Servings it makes" type="number" min="1" inputMode="numeric" value={servings} onChange={e => setServings(e.target.value)} /></div>
         </div>
         {items.map((it, i) => (
           <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: T.ink, padding: "5px 0", borderBottom: `1px solid ${T.line}` }}>
@@ -763,14 +761,14 @@ function RecipeModal({ data, setData, onClose }) {
             <input key={k} type="number" inputMode="decimal" value={row[k]} onChange={e => setRow(r => ({ ...r, [k]: e.target.value }))} placeholder={l} />
           ))}
         </div>
-        <button onClick={addRow} style={{ ...btnGhost, color: T.green, fontWeight: 700, width: "100%", padding: "9px 0", marginBottom: 12 }}>+ Add ingredient</button>
+        <button onClick={addRow} disabled={!validNutrition(row)} style={{ ...btnGhost, color: T.green, fontWeight: 700, width: "100%", padding: "9px 0", marginBottom: 12 }}>+ Add ingredient</button>
         <div style={{ background: T.input, borderRadius: 10, padding: "10px 12px", marginBottom: 12, fontSize: 13.5, color: T.ink }}>
           Total: <b style={{ color: T.green }}>{Math.round(tot.kcal)} cal</b> · {Math.round(tot.protein)}g protein · {Math.round(tot.carb)}g carbs · {Math.round(tot.fat)}g fat
           {num(servings, 1) > 1 && <span style={{ color: T.sub }}> — {Math.round(tot.kcal / num(servings, 1))} cal / serving</span>}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button onClick={onClose} style={{ ...btnGhost, flex: 1, padding: "10px 0" }}>Cancel</button>
-          <button onClick={save} disabled={!name.trim() || !items.length} style={{ ...btnGreen, flex: 1, padding: "10px 0", opacity: (!name.trim() || !items.length) ? .5 : 1 }}>Save recipe</button>
+          <button onClick={save} disabled={!name.trim() || !items.length || !positiveNumber(servings)} style={{ ...btnGreen, flex: 1, padding: "10px 0", opacity: (!name.trim() || !items.length || !positiveNumber(servings)) ? .5 : 1 }}>Save recipe</button>
         </div>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { normalizeSaveError } from "./save-errors.js";
+import { functionErrorMessage } from "./inputValidation.js";
 
 export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -141,7 +142,7 @@ export async function stepsFor(userIds, sinceDay) {
 
 async function googleHealthAction(action, fields = {}) {
   const { data, error } = await supabase.functions.invoke("google-health", { body: { action, ...fields } });
-  if (error) throw error;
+  if (error) throw new Error(await functionErrorMessage(error));
   if (data?.error) throw new Error(data.error);
   return data;
 }

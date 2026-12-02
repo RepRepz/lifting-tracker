@@ -7,6 +7,8 @@ import { CSS } from "@dnd-kit/utilities";
 import { LegalModal } from "./Legal.jsx";
 import { activeGymId, matchesGym, gymLabel, ORIGINAL_GYM_LABEL } from "./lib/gymProfiles.js";
 import { validWorkoutSet, positiveWhole, timedRecordSummary } from "./lib/workoutValidation.js";
+import { positiveNumber, validCardioInput } from "./lib/inputValidation.js";
+import { csvEsc } from "./lib/exportCsv.js";
 
 import { T, tipStyle, applyTheme, DEFAULT_THEME, ACCENTS, PALETTES } from "./theme.js";
 import LoadingScreen from "./LoadingScreen.jsx";
@@ -3029,7 +3031,6 @@ function DragList({ ids, setIds, enabled, renderItem }) {
 }
 
 /* ---------- export helpers ---------- */
-const csvEsc = (v) => { const s = v==null ? "" : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 const download = (name, content, type) => {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -4298,14 +4299,14 @@ function BodyTab({ data, setData, hunit }) {
   const bodyChartData = weightChartView==="monthly"?monthlyChartData:weighInChartData;
 
   const add = () => {
-    if (!weight) return;
+    if (!positiveNumber(weight)) return;
     setData(d=>({ ...d, bodyweight:[...d.bodyweight.filter(r=>r.date!==date), { date, weight:toLb(parseFloat(weight), units), creatine, note:note.trim() }] }));
     setWeight(""); setNote("");
   };
 
   const [edit, setEdit] = useState(null); // { orig (original date), date, weight, creatine, note }
   const saveEdit = () => {
-    if (!edit.weight) return;
+    if (!positiveNumber(edit.weight)) return;
     // drop the old row plus any row already on the new date, then add the edited one
     setData(d=>({ ...d, bodyweight:[...d.bodyweight.filter(r=>r.date!==edit.orig && r.date!==edit.date),
       { date:edit.date, weight:toLb(parseFloat(edit.weight), units), creatine:edit.creatine, note:(edit.note||"").trim() }] }));
@@ -4325,7 +4326,7 @@ function BodyTab({ data, setData, hunit }) {
           placeholder="How'd you feel? e.g. felt full, big water day, slept great, sore…"
           style={noteInput} />
       </label>
-      <button onClick={add} disabled={!weight} className="btn-primary" style={{width:"100%", padding:"14px", fontSize:16}}>Save weigh-in</button>
+      <button onClick={add} disabled={!positiveNumber(weight)} className="btn-primary" style={{width:"100%", padding:"14px", fontSize:16}}>Save weigh-in</button>
     </div>
 
     <div className="card" style={{display:"grid", gridTemplateColumns:"1fr 1fr 1fr 1fr", gap:8, textAlign:"center"}}>
@@ -4409,7 +4410,7 @@ function BodyTab({ data, setData, hunit }) {
                     placeholder="How'd you feel?" style={noteInput} />
                 </label>
                 <div style={{display:"flex", gap:8}}>
-                  <button onClick={saveEdit} disabled={!edit.weight} style={{...saveSm, opacity:edit.weight?1:0.45}}>Save changes</button>
+                  <button onClick={saveEdit} disabled={!positiveNumber(edit.weight)} style={{...saveSm, opacity:positiveNumber(edit.weight)?1:0.45}}>Save changes</button>
                   <button onClick={()=>setEdit(null)} style={cancelSm}>Cancel</button>
                 </div>
               </div>
@@ -5078,14 +5079,14 @@ function CardioTab({ data, setData, latestBW, user, stepsOn }) {
 
   const estCal = isSteps ? stepsCal(parseInt(steps)||0, kg)
     : (!isMachine && duration && intensity) ? Math.round(MET[intensity]*kg*(duration/60)) : null;
-  const canSave = activity && (isSteps ? steps : duration) && (isMachine || isSteps || intensity);
+  const canSave = validCardioInput({activity,type:actMap[activity],duration,steps,calories:machineCal,intensity});
 
   const add = () => {
     if (!canSave) return;
     const calories = isMachine ? (machineCal?parseInt(machineCal):null) : estCal;
     setData(d=>({ ...d, cardio:[...d.cardio, {
       id:Date.now(), date, activity,
-      duration: duration ? parseInt(duration) : 0,
+      duration: duration ? Number(duration) : 0,
       steps: isSteps ? (parseInt(steps)||0) : null,
       intensity: (isMachine||isSteps) ? null : intensity, calories,
     }] }));
@@ -5130,9 +5131,10 @@ function CardioTab({ data, setData, latestBW, user, stepsOn }) {
   const [edit, setEdit] = useState(null); // { id, date, activity, duration, intensity, machineCal, steps }
   const editIsMachine = edit ? actMap[edit.activity]==="Machine" : false;
   const editIsSteps = edit ? actMap[edit.activity]==="Steps" : false;
+  const editCardioValid=!!edit&&validCardioInput({activity:edit.activity,type:actMap[edit.activity],duration:edit.duration,steps:edit.steps,calories:edit.machineCal,intensity:edit.intensity});
   const saveEdit = () => {
-    if (!edit.activity || (editIsSteps ? !edit.steps : !edit.duration)) return;
-    const dur = edit.duration ? parseInt(edit.duration) : 0;
+    if (!editCardioValid) return;
+    const dur = edit.duration ? Number(edit.duration) : 0;
     const stp = editIsSteps ? (parseInt(edit.steps)||0) : null;
     const calories = editIsSteps ? stepsCal(stp, kg)
       : editIsMachine ? (edit.machineCal ? parseInt(edit.machineCal) : null)
@@ -5294,7 +5296,7 @@ function CardioTab({ data, setData, latestBW, user, stepsOn }) {
                 </div>
                 {!editIsMachine && <div style={{fontSize:12, color:T.sub, marginBottom:10}}>Calories re-estimate automatically when you save.</div>}
                 <div style={{display:"flex", gap:8}}>
-                  <button onClick={saveEdit} disabled={!edit.activity||(editIsSteps?!edit.steps:!edit.duration)} style={{...saveSm, opacity:(edit.activity&&(editIsSteps?edit.steps:edit.duration))?1:0.45}}>Save changes</button>
+                  <button onClick={saveEdit} disabled={!editCardioValid} style={{...saveSm, opacity:editCardioValid?1:0.45}}>Save changes</button>
                   <button onClick={()=>setEdit(null)} style={cancelSm}>Cancel</button>
                 </div>
               </div>
@@ -5438,9 +5440,9 @@ function ExercisesTab({ data, setData, user }) {
   const exMuscle = Object.fromEntries(data.exercises.map(x => [x.name, muscleLabel(x)]));
   const stamp = todayStr();
   const exportLog = () => download(`workout-log-${stamp}.csv`, "﻿" + [
-    "date,exercise,muscle,set,sets_count,weight_lb,reps,duration_sec,effort,quick_workout,notes",
+    "date,exercise,muscle,set,sets_count,weight_lb,reps,duration_sec,effort,quick_workout,notes,gym_id,gym_name",
     ...[...data.log].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id)
-      .map(e => [e.date, entryLabel(e), e.muscleOnly?e.muscle:(exMuscle[e.exercise]||""), e.set, setCountOf(e), e.quick?"":(e.weight ?? "BW"), e.reps??"", e.seconds??"", e.effort||"", e.muscleOnly?"yes":"no", e.notes||""].map(csvEsc).join(",")),
+      .map(e => [e.date, entryLabel(e), e.muscleOnly?e.muscle:(exMuscle[e.exercise]||""), e.set, setCountOf(e), e.quick?"":(e.weight ?? "BW"), e.reps??"", e.seconds??"", e.effort||"", e.quick?"yes":"no", e.notes||"",e.gym||"",gymLabel(data.gyms,e.gym)].map(csvEsc).join(",")),
   ].join("\n"), "text/csv");
   const exportBW = () => download(`body-weight-${stamp}.csv`, "﻿" + [
     "date,weight_lb,creatine",
@@ -6246,7 +6248,7 @@ function FitbitHeartCard({ user }) {
           }
           if(active){setHeart(result);setMessage("");}
         }
-      } catch { if(active)setMessage("Couldn't refresh heart rate."); }
+      } catch(e) { if(active)setMessage(e?.message||"Couldn't refresh heart rate."); }
       finally { if(active)setChecked(true); }
     };
     load();
@@ -6467,6 +6469,7 @@ function GoogleHealthCard({ user }) {
         <b style={{color:T.ink}}>Connected ✓</b>{status.lastSync ? ` · Last sync ${new Date(status.lastSync).toLocaleString()}` : " · Ready for first sync"}
       </div>
       <div style={{display:"flex",gap:8}}><button onClick={sync} disabled={busy} style={{flex:1,background:T.green,color:"#000",fontWeight:800,padding:11}}>{busy?"Syncing…":"Sync now"}</button><ConfirmX label="Disconnect" onConfirm={disconnect} /></div>
+      {/expired|revoked|reconnect/i.test(msg)&&<button onClick={connect} disabled={busy} className="btn-primary" style={{marginTop:8,width:"100%"}}>Reconnect Google / Fitbit</button>}
       {status.historyRanges?.includes(90) && <div style={{paddingTop:12,marginTop:12,borderTop:`1px solid ${T.line}`}}>
         <label style={{display:"block",color:T.ink,fontWeight:700,fontSize:13}}>
           Import past steps
