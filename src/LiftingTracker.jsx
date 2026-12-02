@@ -1971,7 +1971,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   const sameAgain = () => {
     if (!justSaved) return;
     if(justSaved.seconds)setHoldSeconds(String(justSaved.seconds));else setReps(String(justSaved.reps));
-    if (justSaved.weight != null) setWeight(String(dispW(justSaved.weight, units)));
+    setWeight(justSaved.weight==null?"":String(dispW(justSaved.weight, units)));
     if (justSaved.drops?.length) setDrops(justSaved.drops.map(dr => ({ weight: String(dispW(dr.weight, units)), reps: String(dr.reps) })));
     setJustSaved(null);
   };
@@ -5467,7 +5467,7 @@ function ExercisesTab({ data, setData, user }) {
       {equip !== "Bodyweight" && (
         <label style={{display:"flex", alignItems:"center", gap:8, fontSize:13, color:T.ink, marginBottom:10, cursor:"pointer"}}>
           <input type="checkbox" checked={machine} onChange={e=>setMachine(e.target.checked)} style={{width:17, height:17, minHeight:0}} />
-          🏢 Compare this machine separately at each gym
+          Machine / cable equipment
         </label>
       )}
       <label style={{display:"flex",alignItems:"center",gap:8,fontSize:13,color:T.ink,marginBottom:10,cursor:"pointer"}}>
@@ -5521,7 +5521,7 @@ function ExercisesTab({ data, setData, user }) {
                   {edit.equip !== "Bodyweight" && (
                     <label style={{display:"flex", alignItems:"center", gap:8, fontSize:13, color:T.ink, marginBottom:10, cursor:"pointer"}}>
                       <input type="checkbox" checked={edit.machine} onChange={ev=>setEdit(s=>({...s, machine:ev.target.checked}))} style={{width:17, height:17, minHeight:0}} />
-                      🏢 Compare this machine separately at each gym
+                      Machine / cable equipment
                     </label>
                   )}
                   <label style={{display:"flex",alignItems:"center",gap:8,fontSize:13,color:T.ink,marginBottom:10,cursor:"pointer"}}>
