@@ -6,6 +6,7 @@ import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } 
 import { CSS } from "@dnd-kit/utilities";
 import { LegalModal } from "./Legal.jsx";
 import { activeGymId, matchesGym, gymLabel, ORIGINAL_GYM_LABEL } from "./lib/gymProfiles.js";
+import { validWorkoutSet, positiveWhole, timedRecordSummary } from "./lib/workoutValidation.js";
 
 import { T, tipStyle, applyTheme, DEFAULT_THEME, ACCENTS, PALETTES } from "./theme.js";
 import LoadingScreen from "./LoadingScreen.jsx";
@@ -910,13 +911,10 @@ export default function LiftingTracker({ user }) {
   const nutritionOn = (user.user_metadata?.username || "").trim().toLowerCase() === "dimi";
   const [streaksOn, setStreaksOn] = useState(() => localStorage.getItem("lt-streaks-on") !== "0"); // default on
   const [waterOn, setWaterOn] = useState(() => localStorage.getItem("lt-water-on") !== "0"); // default on
-  // "I train at more than one gym" — off by default. Only matters for exercises flagged
-  // `machine` (see machineOf): lets you tag which gym a set was at, since a machine's real
-  // resistance isn't standardized like a barbell's. Everyone else never sees any of it.
-  const [multiGymOn, setMultiGymOn] = useState(() => localStorage.getItem("lt-multigym-on") === "1"); // default OFF
+  // Account-scoped and opt-in: never inherit another user's device-wide toggle.
+  const multiGymOn = data.profile?.multiGymOn === true;
   useEffect(() => { localStorage.setItem("lt-streaks-on", streaksOn ? "1" : "0"); }, [streaksOn]);
   useEffect(() => { localStorage.setItem("lt-water-on", waterOn ? "1" : "0"); }, [waterOn]);
-  useEffect(() => { localStorage.setItem("lt-multigym-on", multiGymOn ? "1" : "0"); }, [multiGymOn]);
   useEffect(() => { localStorage.setItem("lt-start-tab", startTab); }, [startTab]);
   useEffect(() => { localStorage.setItem("lt-units", units); }, [units]);
   useEffect(() => { localStorage.setItem("lt-hunit", hunit); }, [hunit]);
@@ -964,7 +962,7 @@ export default function LiftingTracker({ user }) {
   };
   const setStepsOnSynced = (v) => setProfileFlag("stepsOn", setStepsOn)(v, stepsOn);
   const setCoachOnSynced = (v) => setProfileFlag("coachOn", setCoachOn)(v, coachOn);
-  const setMultiGymOnSynced = (v) => setProfileFlag("multiGymOn", setMultiGymOn)(v, multiGymOn);
+  const setMultiGymOnSynced = (v) => setData(d=>({...d,profile:{...(d.profile||{}),multiGymOn:typeof v==="function"?v(d.profile?.multiGymOn===true):!!v}}));
   useEffect(() => {
     const v = data?.profile?.stepsOn;
     if (typeof v === "boolean" && v !== stepsOn) setStepsOn(v);
@@ -973,10 +971,6 @@ export default function LiftingTracker({ user }) {
     const v = data?.profile?.coachOn;
     if (typeof v === "boolean" && v !== coachOn) setCoachOn(v);
   }, [data?.profile?.coachOn]);
-  useEffect(() => {
-    const v = data?.profile?.multiGymOn;
-    if (typeof v === "boolean" && v !== multiGymOn) setMultiGymOn(v);
-  }, [data?.profile?.multiGymOn]);
   // ---- theme (accent color + dark palette), synced across devices ----
   const [theme, setThemeState] = useState(() => {
     try { return JSON.parse(localStorage.getItem("lt-theme")) || DEFAULT_THEME; } catch { return DEFAULT_THEME; }
@@ -1919,12 +1913,13 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
 
   // drop sets: same set, weight lowered mid-set and kept going — extra {weight, reps} rows
   const [drops, setDrops] = useState([]);
+  const setValid = !!exName && validWorkoutSet({weight,reps,seconds:holdSeconds,set:setNum,timed:isTimed,bodyweight:isBW,drops});
   const addSet = () => {
-    if (!exName || (isTimed?!Number(holdSeconds):!reps) || (!isTimed&&!isBW&&!weight)) return;
+    if (!setValid) return;
     if (date > todayStr()) { setDate(todayStr()); return; } // no logging the future
     const cleanDrops = drops
       .map(dr => ({ weight: toLb(parseFloat(dr.weight), units), reps: parseInt(dr.reps) }))
-      .filter(dr => dr.weight > 0 && dr.reps > 0);
+      .filter(dr => dr.weight >= 0 && dr.reps > 0);
     // Bodyweight moves: weight is an OPTIONAL extra load (belt/vest/dumbbell between the
     // feet) — leaving it blank logs a plain bodyweight set. Either way the move still
     // counts by reps everywhere (leaderboards, graphs, PRs), since those all key off type.
@@ -1943,11 +1938,11 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   const addQuickSets = (exerciseName, count) => {
     if (!exerciseName || !count) return;
     const today = todayStr();
-    const already = (data.log || []).filter(e => e.date === today && e.exercise === exerciseName).length;
+    const already = (data.log || []).filter(e => e.date === today && e.exercise === exerciseName && sameGym(e)).length;
     const base = Date.now();
     const rows = Array.from({ length: count }, (_, i) => ({
       id: base + i, date: today, exercise: exerciseName, set: already + i + 1,
-      weight: null, reps: null, effort: "", notes: "", quick: true,
+      weight: null, reps: null, effort: "", notes: "", quick: true, ...(multiGymOn&&gymId?{gym:gymId}:{}),
     }));
     setData(d => ({ ...d, log: [...d.log, ...rows] }));
   };
@@ -1959,7 +1954,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
     const sessionId = `quick-${base}`;
     const rows = picked.map((muscle, i) => ({
       id: base + i, date: safeDate, exercise: muscle, muscle, sets: counts[muscle], set: 1,
-      weight: null, reps: null, effort: "", notes: "", quick: true, muscleOnly: true, quickSessionId: sessionId,
+      weight: null, reps: null, effort: "", notes: "", quick: true, muscleOnly: true, quickSessionId: sessionId, ...(multiGymOn&&gymId?{gym:gymId}:{}),
     }));
     setData(d => ({ ...d, log: [...d.log, ...rows] }));
   };
@@ -2039,8 +2034,8 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
   const editIsTimed = edit ? timedOf(exMap[edit.exercise]) : false;
   const editIsMachine = edit ? multiGymOn : false;
   const editValid = edit && (edit.muscleOnly
-    ? MUSCLES.includes(edit.muscle) && (parseInt(edit.sets) || 0) > 0
-    : edit.exercise && (editIsTimed ? Number(edit.seconds)>0 : edit.reps !== "" && (editIsBW || edit.weight !== "")));
+    ? MUSCLES.includes(edit.muscle) && positiveWhole(edit.sets) && Number(edit.sets)<=50
+    : edit.exercise && validWorkoutSet({weight:edit.weight,reps:edit.reps,seconds:edit.seconds,set:edit.set,timed:editIsTimed,bodyweight:editIsBW}));
   const saveEdit = () => {
     if (!editValid) return;
     setData(d => ({ ...d, log: d.log.map(x => x.id === edit.id ? (edit.muscleOnly ? {
@@ -2143,10 +2138,10 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
 
       <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:10}}>
         <label style={lbl}>{(isBW||isTimed) ? `+ Added weight (optional, ${uLabel(units)})` : `Weight (${uLabel(units)})`}
-          <input type="number" inputMode="decimal" value={weight} onChange={e=>setWeight(e.target.value)} placeholder={isBW ? "e.g. belt/vest" : ""} /></label>
+          <input type="number" min="0" inputMode="decimal" value={weight} onChange={e=>setWeight(e.target.value)} placeholder={isBW ? "e.g. belt/vest" : ""} /></label>
         {isTimed
-          ? <label style={lbl}>Hold time (seconds)<input type="number" inputMode="numeric" min="1" value={holdSeconds} onChange={e=>setHoldSeconds(e.target.value.replace(/\D/g,""))} placeholder="e.g. 45" /></label>
-          : <label style={lbl}>Reps<input type="number" inputMode="numeric" value={reps} onChange={e=>setReps(e.target.value)} /></label>}
+          ? <label style={lbl}>Hold time (seconds)<input type="number" inputMode="numeric" min="1" step="1" value={holdSeconds} onChange={e=>setHoldSeconds(e.target.value)} placeholder="e.g. 45" /></label>
+          : <label style={lbl}>Reps<input type="number" min="1" step="1" inputMode="numeric" value={reps} onChange={e=>setReps(e.target.value)} /></label>}
       </div>
       {isTimed&&exName&&<div style={{display:"flex",alignItems:"center",gap:9,margin:"-1px 0 10px",padding:"8px 10px",borderRadius:10,background:"color-mix(in srgb,var(--accent) 7%,var(--input))",border:`1px solid ${holdStartedAt?T.green:T.line}`}}>
         <span style={{fontSize:18,fontWeight:900,color:holdStartedAt?T.green:T.ink,fontVariantNumeric:"tabular-nums",minWidth:52}}>{fmtHold(holdStartedAt?holdElapsed:Number(holdSeconds)||0)}</span>
@@ -2236,7 +2231,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
         {effortInfoOpen&&effort&&<div role="status" className="member-menu-pop" style={{position:"absolute",zIndex:12,right:0,top:27,width:"min(310px,100%)",padding:"9px 11px",borderRadius:10,background:`linear-gradient(145deg,${T.card},${T.input})`,border:`1px solid ${T.green}`,boxShadow:"0 14px 34px rgba(0,0,0,.45)",color:T.sub,fontSize:10.5,lineHeight:1.45}}>{effortKind(effort)==="warmup"?"Warm-up sets are saved in your log, but do not count toward set targets or AI Coach volume.":effortKind(effort)==="easy"?"About 4+ reps left. It counts as a working set, but records that the effort was intentionally lighter.":effortKind(effort)==="productive"?"About 1–3 reps left. It counts normally and marks the set as close to failure without reaching it.":"No clean reps left. It counts normally, but failure does not earn extra set credit."}</div>}
         <label style={lbl}>Notes<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="optional" /></label>
       </div>
-      <button onClick={addSet} disabled={!exName || (isTimed?!Number(holdSeconds):!reps) || (!isTimed&&!isBW&&!weight)} className="btn-primary"
+      <button onClick={addSet} disabled={!setValid} className="btn-primary"
         style={{ width:"100%", padding:"14px", fontSize:16 }}>
         Save set {setNum}
       </button>
@@ -2311,7 +2306,7 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
               role={muscleQuick?undefined:"button"} tabIndex={muscleQuick?undefined:0}
               title={muscleQuick?undefined:"Load exercise and latest weight"}
               style={{...(isToday ? {background:"rgba(var(--accent-rgb),.05)"} : {}),cursor:muscleQuick?"default":"pointer"}}>
-              <td>{isToday ? <span style={{color:"#00A804", fontWeight:800}}>Today</span> : fmtDate(e.date)}</td><td>{muscleQuick ? <span><b style={{color:T.green}}>⚡ {e.muscle}</b><span style={{display:"block", fontSize:10, color:T.sub}}>muscle-only</span></span> : e.exercise}{multiGymOn&&!e.quick&&<span style={{display:"block",fontSize:11,color:T.sub,marginTop:3}}>🏢 {gymLabel(gyms,e.gym)}</span>}</td><td style={{textAlign:"center"}}>{muscleQuick ? `${setCountOf(e)} total` : e.set}</td>
+              <td>{isToday ? <span style={{color:"#00A804", fontWeight:800}}>Today</span> : fmtDate(e.date)}</td><td>{muscleQuick ? <span><b style={{color:T.green}}>⚡ {e.muscle}</b><span style={{display:"block", fontSize:10, color:T.sub}}>muscle-only</span></span> : e.exercise}{multiGymOn&&<span style={{display:"block",fontSize:11,color:T.sub,marginTop:3}}>🏢 {gymLabel(gyms,e.gym)}</span>}</td><td style={{textAlign:"center"}}>{muscleQuick ? `${setCountOf(e)} total` : e.set}</td>
               <td style={{textAlign:"center"}}>{e.quick ? "—" : e.weight==null ? "BW" : dispW(e.weight, units)}{e.drops?.length ? <span style={{color:T.sub}}>{" ↘ "}{e.drops.map(dr=>dispW(dr.weight, units)).join(" ↘ ")}</span> : null}</td>
               <td style={{textAlign:"center"}}>{e.quick ? <span title="Quick workout — no weight or reps tracked" style={{color:T.sub}}>{muscleQuick ? "quick" : "🧮 quick"}</span> : e.seconds?<b style={{color:T.green}}>{fmtHold(e.seconds)}</b>:<>{e.reps}{e.drops?.length ? <span style={{color:T.sub}}>{" / "}{e.drops.map(dr=>dr.reps).join(" / ")}</span> : null}</>}</td>
               <td style={{color:T.sub}}>{e.effort||""}</td>
@@ -2365,6 +2360,8 @@ function LogTab({ data, exMap, setData, routinesOn, multiGymOn, onViewHistory })
                   {editIsMachine && (
                     <label style={{...lbl, marginBottom:8, display:"block"}}>🏢 Gym
                       <GymPicker gyms={gyms} value={edit.gym} onChange={v=>setEdit(s=>({...s, gym:v}))} onCreate={(name)=>{
+                        const existing=gyms.find(g=>g.name.trim().toLowerCase()===name.trim().toLowerCase());
+                        if(existing){setEdit(s=>({...s,gym:existing.id}));return;}
                         const g = { id: Math.random().toString(36).slice(2), name };
                         setData(d => ({ ...d, gyms: [...(d.gyms || []), g] }));
                         setEdit(s => ({ ...s, gym: g.id }));
@@ -3906,18 +3903,26 @@ function RecordsTab({ data, exMap, setData, multiGymOn=false }) {
   const minimized = canMinimize && !!data.profile?.minimizedSections?.personalRecords;
   const setMinimizedSaved = (value) => setData?.(d=>({ ...d, profile:{ ...(d.profile||{}), minimizedSections:{ ...(d.profile?.minimizedSections||{}), personalRecords:value } } }));
   const rows = useMemo(() => data.exercises.map(ex => {
-    const entries = data.log.filter(e => e.exercise===ex.name && !e.quick && (e.reps||0)>0 && matchesGym(e,multiGymOn,activeGymId(data)));
+    const isTimed = timedOf(ex);
+    const entries = data.log.filter(e => e.exercise===ex.name && !e.quick && e.effort!=="Warm-up" && (isTimed?(e.seconds||0)>0:(e.reps||0)>0) && matchesGym(e,multiGymOn,activeGymId(data)));
     if (!entries.length) return { ...ex, empty:true };
-    const isBW = ex.type==="Bodyweight";
+    const isBW = !isTimed&&tracksProgressByReps(ex,entries);
     const mostReps = Math.max(...entries.map(e=>e.reps));
     const lastDone = entries.reduce((a,b)=>a.date>b.date?a:b).date;
     const byDate = {};
     for (const e of entries) {
-      const v = isBW ? e.reps : e1rm(e.weight||0, e.reps);
+      const v = isTimed ? Number(e.seconds) : isBW ? e.reps : e1rm(e.weight||0, e.reps);
       byDate[e.date] = Math.max(byDate[e.date]||0, v);
     }
     const spark = Object.keys(byDate).sort().map(k=>byDate[k]).slice(-10);
     const sessions = Object.keys(byDate).length;
+    if(isTimed){
+      const timed=timedRecordSummary(entries);
+      return {...ex,isTimed:true,isBW:false,bestSeconds:timed.bestSeconds,
+        heaviest:timed.maxLoad?`+${dispW(timed.maxLoad,units)} ${uLabel(units)}`:"No added load",
+        best:`${fmtHold(timed.best.seconds)}${timed.best.weight?` +${dispW(timed.best.weight,units)} ${uLabel(units)}`:""}`,
+        vol:`${dispW(timed.bestLoadTime,units)} ${uLabel(units)}·s`,lastDone,spark,sessions};
+    }
     if (isBW) return { ...ex, isBW:true, heaviest:"BW", best:"BW", est:null, mostReps, vol:"—", lastDone, spark, sessions };
     const maxW = Math.max(...entries.map(e=>e.weight||0));
     const repsAtMax = Math.max(...entries.filter(e=>e.weight===maxW).map(e=>e.reps));
@@ -3956,7 +3961,7 @@ function RecordsTab({ data, exMap, setData, multiGymOn=false }) {
         <div className="h" style={{fontSize:19, color:T.tealDk, flex:1}}>🏆 Personal records</div>
         {canMinimize && <button onClick={()=>setMinimizedSaved(true)} title="Minimize personal records" aria-label="Minimize personal records" style={minimizeBtn}>➖</button>}
       </div>
-      <div style={{fontSize:12.5, color:T.sub, marginBottom:12}}>Best-ever numbers per lift, in {uLabel(units)} — freshest first. Tap a lift for the full breakdown.</div>
+      <div style={{fontSize:12.5, color:T.sub, marginBottom:12}}>Best working sets — weight in {uLabel(units)}, unloaded reps, or timed holds. Warm-ups are excluded. Tap a lift for the full breakdown.</div>
       {multiGymOn&&<div style={{fontSize:12,color:T.green,marginBottom:10}}>🏢 {gymLabel(data.gyms,activeGymId(data))} · change your training gym in Log</div>}
       <input value={recQ} onChange={e=>setRecQ(e.target.value)} placeholder="🔍 Search lifts…"
         autoCapitalize="none" autoCorrect="off" spellCheck={false} style={{marginBottom:8}} />
@@ -3997,9 +4002,9 @@ function RecordsTab({ data, exMap, setData, multiGymOn=false }) {
             </div>
             <div style={{textAlign:"right", flexShrink:0}}>
               <div style={{fontSize:17, fontWeight:800, color:T.green}}>
-                {r.isBW ? r.mostReps : r.est}<span style={{fontSize:11, color:T.sub, fontWeight:600}}> {r.isBW ? "reps" : uLabel(units)}</span>
+                {r.isTimed?fmtHold(r.bestSeconds):r.isBW ? r.mostReps : r.est}<span style={{fontSize:11, color:T.sub, fontWeight:600}}> {r.isTimed?"hold":r.isBW ? "reps" : uLabel(units)}</span>
               </div>
-              <div style={{fontSize:10.5, color:T.sub}}>{r.isBW ? "best set" : "est. 1RM"}</div>
+              <div style={{fontSize:10.5, color:T.sub}}>{r.isTimed?"longest hold":r.isBW ? "best set" : "est. 1RM"}</div>
             </div>
             <Spark pts={r.spark} />
             <span style={{color:T.sub, fontSize:12, transform: open ? "rotate(90deg)" : "none", transition:"transform .15s ease"}}>▶</span>
@@ -4009,8 +4014,8 @@ function RecordsTab({ data, exMap, setData, multiGymOn=false }) {
               <div style={{display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8, marginTop:12}}>
                 <div style={statBox}><div style={statL}>Heaviest</div><div style={statV}>{r.heaviest}</div></div>
                 <div style={statBox}><div style={statL}>Best set</div><div style={statV}>{r.best}</div></div>
-                <div style={statBox}><div style={statL}>Most reps</div><div style={statV}>{r.mostReps}</div></div>
-                <div style={statBox}><div style={statL}>Top volume</div><div style={statV}>{r.vol}</div></div>
+                <div style={statBox}><div style={statL}>{r.isTimed?"Longest hold":"Most reps"}</div><div style={statV}>{r.isTimed?fmtHold(r.bestSeconds):r.mostReps}</div></div>
+                <div style={statBox}><div style={statL}>{r.isTimed?"Best load × time":"Top volume"}</div><div style={statV}>{r.vol}</div></div>
                 <div style={statBox}><div style={statL}>Sessions</div><div style={statV}>{r.sessions}</div></div>
                 <div style={statBox}><div style={statL}>Last done</div><div style={statV}>{fmtDate(r.lastDone)}</div></div>
               </div>
