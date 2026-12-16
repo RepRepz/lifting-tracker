@@ -7316,12 +7316,16 @@ const groupsLoggedOn = (log, exMap, date) => {
 const splitSessionProgress = (data, log, exMap, date, muscles) => {
   const planned=[...new Set((muscles||[]).filter(m=>MUSCLES.includes(m)))];
   const credited=Object.fromEntries(planned.map(m=>[m,0]));
+  const primary=Object.fromEntries(planned.map(m=>[m,0]));
   for(const e of (log||[])){
     if(e.date!==date||e.effort==="Warm-up") continue;
     for(const [m,credit] of entryMuscleCredits(e,exMap)) if(Object.prototype.hasOwnProperty.call(credited,m)) credited[m]+=credit*setCountOf(e);
+    for(const m of entryPrimaryMuscles(e,exMap)) if(Object.prototype.hasOwnProperty.call(primary,m)) primary[m]+=setCountOf(e);
   }
   const total=Object.values(credited).reduce((sum,n)=>sum+n,0);
-  const covered=Object.values(credited).filter(n=>n>=.5).length;
+  // Indirect credit contributes volume, but cannot claim that a different day's
+  // primary muscles were trained (e.g. bench alone must not finish an arms day).
+  const covered=Object.values(primary).filter(n=>n>=.5).length;
   const requiredCoverage=Math.max(1,Math.ceil(planned.length*.6));
   const targets=setTargetsOf(data),frequency=splitFrequencyOf(data);
   const expected=planned.reduce((sum,m)=>sum+(targets[m]||0)/Math.max(1,frequency[m]||1),0);
@@ -7330,7 +7334,7 @@ const splitSessionProgress = (data, log, exMap, date, muscles) => {
   const requiredVolume=Math.max(2,Math.min(planned.length*3,expected*.5));
   const automatic=planned.length>0&&covered>=requiredCoverage&&total>=requiredVolume;
   const manual=planned.length>0&&manualSplitFinished(data,date,planned);
-  return {credited,total,covered,requiredCoverage,requiredVolume,automatic,manual,complete:automatic||manual};
+  return {credited,primary,total,covered,requiredCoverage,requiredVolume,automatic,manual,complete:automatic||manual};
 };
 const meaningfulDoseFor = (data,m) => {
   const expected=(setTargetsOf(data)[m]||0)/Math.max(1,splitFrequencyOf(data)[m]||1);
@@ -7363,7 +7367,7 @@ const subgroupDisplayName = (muscle,name) => {
 const meaningfulLastTrained = (data, log, exMap) => {
   const byDate={};
   for(const e of (log||[])){
-    if(e.effort==="Warm-up") continue;
+    if(e.effort==="Warm-up"||e.date>gymDayStr()) continue;
     for(const m of entryPrimaryMuscles(e,exMap)){
       if(!MUSCLES.includes(m)) continue;
       byDate[e.date] ||= {};
@@ -7420,7 +7424,7 @@ const splitCatchUp = (data,log,exMap,candidates,today) => {
 function customCyclePosition(data, log, exMap) {
   const cycle = (Array.isArray(data.profile?.customSplit) ? data.profile.customSplit : []).filter(d => d.rest || d.muscles?.length);
   if (!cycle.length) return { cycle, idx: -1 };
-  const today = todayStr();
+  const today = gymDayStr();
   const len = cycle.length;
   const restartAt = Number(data.profile?.cycleRestartAt) || 0;
   const eligibleLog = restartAt ? (log || []).filter(e => Number(e?.id) > restartAt) : (log || []);
@@ -7433,46 +7437,37 @@ function customCyclePosition(data, log, exMap) {
       const pendingDay=cycle[pendingIdx];
       const completedDate=[...new Set(eligibleLog.filter(e=>e.date>=pending.since).map(e=>e.date))].sort().find(date=>splitSessionProgress(data,eligibleLog,exMap,date,pendingDay.muscles).complete);
       if(!completedDate) return {cycle,idx:pendingIdx,pending:true};
+      if(completedDate===today) return {cycle,idx:pendingIdx,pendingResolved:true};
       let idx=(pendingIdx+1)%len;
       let elapsed=Math.max(1,dayGap(today,completedDate));
       while(cycle[idx].rest&&elapsed>1){idx=(idx+1)%len;elapsed--;}
       return {cycle,idx,pendingResolved:true};
     }
   }
-  // 1) log-driven anchor: match your latest logged session to the best-fitting training day
-  // Optional catch-up work logged on a planned rest day counts toward volume and can
-  // finish a pending day, but it must not re-anchor the normal rotation by itself.
-  const restCatchupDates=data.profile?.coachRestCatchupDates||{};
-  const dates = [...new Set(eligibleLog.filter(e=>!restCatchupDates[e.date]).map(e => e.date))].sort().reverse();
-  let lastDate=null, bestIdx=-1;
+  // Replay the queue chronologically. Looking only at the latest matching workout
+  // silently skipped unfinished days whenever someone logged out of order without
+  // opening Dashboard (and therefore without its pending-day effect running).
+  // Rest-day catch-up may finish the queued day, but cannot re-anchor to another day.
+  const start=data.profile?.cycleStart||null;
+  const dates=[...new Set(eligibleLog.filter(e=>e.date<=today&&(!start||e.date>=start)).map(e=>e.date))].sort();
+  let idx=0, cursor=start||dates[0]||today;
+  const consumeRest=(date)=>{
+    let elapsed=Math.max(0,dayGap(date,cursor));
+    // All-rest custom routines are valid; do not loop once per historical day.
+    if(cycle.every(d=>d.rest)){idx=(idx+elapsed)%len;cursor=date;return;}
+    while(cycle[idx].rest&&elapsed>0){idx=(idx+1)%len;elapsed--;}
+  };
   for(const date of dates){
-    const g=groupsLoggedOn(eligibleLog,exMap,date);
-    let dateBestIdx=-1,dateBest=0;
-    cycle.forEach((d,i)=>{
-      if(d.rest||!d.muscles?.length) return;
-      const set=new Set(d.muscles);
-      let inter=0; g.forEach(m=>{if(set.has(m)) inter++;});
-      const uni=new Set([...d.muscles,...g]).size;
-      const jac=uni?inter/uni:0;
-      const progress=splitSessionProgress(data,eligibleLog,exMap,date,d.muscles);
-      if(progress.complete&&jac>dateBest){dateBest=jac;dateBestIdx=i;}
-    });
-    if(dateBestIdx>=0){lastDate=date;bestIdx=dateBestIdx;break;}
+    consumeRest(date);
+    if(cycle[idx].rest) continue;
+    if(!splitSessionProgress(data,eligibleLog,exMap,date,cycle[idx].muscles).complete) continue;
+    if(date===today) return {cycle,idx};
+    idx=(idx+1)%len;
+    // The first rest day belongs to the day AFTER the completed session.
+    const next=new Date(`${date}T12:00:00Z`);next.setUTCDate(next.getUTCDate()+1);
+    cursor=next.toISOString().slice(0,10);
   }
-  if (lastDate && bestIdx >= 0) {
-        if (lastDate === today) return { cycle, idx: bestIdx };
-        // The matched workout is complete. Move once, then consume only explicit rest
-        // days with elapsed time. Stop on the next training day no matter how old the log is.
-        let idx = (bestIdx + 1) % len;
-        let elapsed = Math.max(1, dayGap(today, lastDate));
-        while (cycle[idx].rest && elapsed > 1) { idx = (idx + 1) % len; elapsed--; }
-        return { cycle, idx };
-  }
-  // 2) Before a matching workout exists, Day 1 stays queued. If Day 1 is an explicit
-  // rest day, calendar time can consume rest entries until the first training day.
-  const start = data.profile?.cycleStart || today;
-  let idx = 0, elapsed = Math.max(0, dayGap(today, start));
-  while (cycle[idx].rest && elapsed > 0) { idx = (idx + 1) % len; elapsed--; }
+  consumeRest(today);
   return { cycle, idx };
 }
 const naturalList = (items) => {
