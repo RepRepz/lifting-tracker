@@ -9,6 +9,7 @@ import { activeGymId, matchesGym, gymLabel, ORIGINAL_GYM_LABEL } from "./lib/gym
 import { validWorkoutSet, positiveWhole, timedRecordSummary } from "./lib/workoutValidation.js";
 import { positiveNumber, validCardioInput } from "./lib/inputValidation.js";
 import { csvEsc } from "./lib/exportCsv.js";
+import { sessionCandidates } from "./lib/coachSessionSelection.js";
 
 import { T, tipStyle, applyTheme, DEFAULT_THEME, ACCENTS, PALETTES } from "./theme.js";
 import LoadingScreen from "./LoadingScreen.jsx";
@@ -7614,7 +7615,10 @@ function todayWorkoutPlan(data, exMap, nowMs=Date.now()) {
     const ranked=candidates.slice().sort((a,b)=>matchScore(b)-matchScore(a));
     const candidatePrimary=c=>c.muscles.reduce((sum,m)=>sum+(primaryVolume[m]||0),0);
     const meaningfulPrimary=Math.max(1.5,totalPrimary*.3);
-    const significant=ranked.filter(c=>candidatePrimary(c)>=meaningfulPrimary);
+    // Eliminate partial overlapping matches before asking about mixed sessions.
+    // Otherwise Back+Biceps can be mistaken for Chest+Back plus an arms day.
+    const fitting=sessionCandidates(ranked,primaryVolume);
+    const significant=fitting.filter(c=>candidatePrimary(c)>=meaningfulPrimary);
     let mixedPair=null;
     for(let i=0;i<significant.length&&!mixedPair;i++) for(let j=i+1;j<significant.length&&!mixedPair;j++){
       const a=significant[i],b=significant[j];
@@ -7629,7 +7633,7 @@ function todayWorkoutPlan(data, exMap, nowMs=Date.now()) {
     if(mixedPair){
       clarification={options:mixedPair.map(c=>({id:c.id,muscles:c.muscles,signature:splitSignature(c.muscles)})),selected:savedCandidate?splitSignature(savedCandidate.muscles):null};
     }
-    let started=savedCandidate||(mixedPair?(mixedPair.find(c=>c.id===scheduled?.id||splitSignature(c.muscles)===splitSignature(scheduled?.muscles))||mixedPair[0]):ranked[0]);
+    let started=savedCandidate||(mixedPair?(mixedPair.find(c=>c.id===scheduled?.id||splitSignature(c.muscles)===splitSignature(scheduled?.muscles))||mixedPair[0]):fitting[0]||ranked[0]);
     // During a tiny, still-unconfirmed session, even one primary set from the planned
     // day is stronger evidence than an earlier random set from somewhere else.
     if(tokenActivity&&scheduled&&candidatePrimary(scheduled)>0) started=scheduled;
